@@ -10,6 +10,8 @@ import threading
 import time
 from urllib.request import urlopen
 
+from .recording_disk_budget import DiskBudget, PROBE_INTERVAL_S
+
 CAMERAS = {'left': '10', 'right': '4', 'top': '16'}
 JOINT_NAMES = [f'{arm}_joint_{i}' for arm in ('left', 'right') for i in range(6)]
 
@@ -66,6 +68,8 @@ class EpisodeRecorder:
     def __init__(self, root, episode_id, snapshot, *, frames=None, simulated=False, task=None):
         if not re.fullmatch(r'ep_[A-Za-z0-9_-]+', episode_id):
             raise ValueError('Invalid episode ID')
+        self._disk_budget = DiskBudget(root)
+        self._disk_budget.check()
         self.path = Path(root) / episode_id
         self.snapshot = snapshot
         self.frames = frames or RelayFrames()
@@ -78,11 +82,36 @@ class EpisodeRecorder:
                      'rows': 0, 'valid_rows': 0, 'capture_errors': 0, 'missed_ticks': 0,
                      'joint_names': JOINT_NAMES, 'joint_units': 'radians',
                      'gripper_units': 'normalized_0_closed_1_open',
-                     'camera_devices': dict(CAMERAS), 'max_alignment_error_s': .15}
+                     'camera_devices': dict(CAMERAS), 'max_alignment_error_s': .15,
+                     'recording_storage_policy': {
+                         'reserve_bytes': self._disk_budget.reserve_bytes,
+                         'check': 'before_start_and_each_sample_write',
+                         'probe_interval_s': PROBE_INTERVAL_S,
+                         'deletes_recordings': False,
+                     }}
         self.thread = threading.Thread(target=self._run, name='yam-training-record', daemon=True)
 
     def start(self):
+        try:
+            self._disk_budget.check()
+        except OSError as error:
+            self._recording_storage_failed(error)
+            with self.lock:
+                self.meta['status'] = 'recording_failed'
+            close = getattr(self.frames, 'close', None)
+            if close:
+                close()
+            raise
         self.thread.start()
+
+    def _recording_storage_failed(self, error):
+        with self.lock:
+            self.meta['recording_storage_error'] = {
+                'message': str(error), 'error_type': type(error).__name__,
+                **getattr(error, 'details', {}),
+            }
+            self.meta['last_error_type'] = type(error).__name__
+            self.stop_event.set()
 
     def finish(self, outcome):
         with self.lock:
@@ -112,6 +141,12 @@ class EpisodeRecorder:
                             break
                         if not set(CAMERAS).issubset(frames) or set(frames) - set(CAMERAS) - {'observer'}:
                             raise ValueError('Three camera views required')
+                        try:
+                            self._disk_budget.check(sum(len(frame['jpeg']) for frame in frames.values()),
+                                                    path=self.path)
+                        except OSError as error:
+                            self._recording_storage_failed(error)
+                            break
                         row = self._row(frames, state, stamp)
                         stream.write(json.dumps(row, allow_nan=False) + '\n')
                         stream.flush()
@@ -131,7 +166,8 @@ class EpisodeRecorder:
                         deadline += missed * .1
                     self.stop_event.wait(max(0, deadline - time.monotonic()))
             with self.lock:
-                self.meta['status'] = 'finalized' if self.meta['rows'] else 'recording_failed'
+                self.meta['status'] = ('finalized' if self.meta['rows'] and not self.meta.get('recording_storage_error')
+                                       else 'recording_failed')
                 self.meta['outcome'] = self.meta['outcome'] or 'recorder_stopped'
                 self.meta['samples_sha256'] = hashlib.sha256((self.path / 'samples.jsonl').read_bytes()).hexdigest()
                 atomic_json(self.path / 'manifest.json', self.meta)

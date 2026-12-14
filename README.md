@@ -160,10 +160,15 @@ CONTROLLER="$HOME/.local/share/blupe-controller/0.1.0a2/venv/bin/blupe-controlle
 "$CONTROLLER" doctor
 ```
 
-The three camera numbers above are examples in left/top/right order; use your
-actual devices. Configuration is stored privately at
-`~/.config/blupe-controller/config.json`. YAM has no additional guided settings
-in this release; it uses the extracted bimanual profile (`can0` and `can1`).
+The three camera numbers above are examples in left/top/right order. Configuration
+is stored privately at `~/.config/blupe-controller/config.json`. A station with a
+separate RealSense camera relay can set `settings.camera_serials` to a map of
+`left`, `top`, and `right` to their physical serials. Set
+`settings.camera_identity_python` to the absolute path of the relay's Python
+with `pyrealsense2` installed. The controller checks those serials during
+`doctor` and `run` and continues to use the configured camera numbers for the
+relay routes. Profiles without serial settings use the existing video-device
+check. The standard bimanual profile uses `can0` and `can1`.
 For SO101, use the separate [source setup instructions](docs/SO101.md).
 
 After diagnostics pass, run in separate terminals:
@@ -178,6 +183,11 @@ Open `http://127.0.0.1:8096` locally. Arms remain disabled until an operator lau
 them. Automatic queue startup starts paused. Camera capture is loopback-only;
 fresh snapshots upload to robot-scoped API routes. The hosted low-latency composite
 video pipeline is not packaged in this alpha; see below for the operator tunnel command.
+
+The packaged YAM training recorder reserves 10 GiB of free space by default.
+Set `YAM_RECORDING_RESERVE_GIB` in the controller environment to override the
+reserve. If storage drops below the configured reserve during an episode, the
+recorder stops writing samples and marks the episode as failed.
 
 **Before enabling queued runs for a new robot, update this alpha’s queue reader
 and any session submissions to use that robot’s ID.** Cloud routing is deployed;
