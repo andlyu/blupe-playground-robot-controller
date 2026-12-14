@@ -197,6 +197,16 @@ Systemd templates are generated but not installed/enabled. Choose those only aft
 manual target validation. There is no auto-update or automatic service restart.
 Keep the previous version for rollback; stop/park hardware before switching.
 
+For LINEAR_4310 jaw diagnostics, set `YAM_JAW_CAD_XML` to the installed i2rt
+gripper XML on the station. `YAM_JAW_DIAGNOSTIC_PADDING_M` defaults to zero.
+Set it to the station's existing CAD padding when comparing against a padded
+collision envelope. A predictive collision rejection then includes
+`details.jaw_clearance` with CAD clearance at the rejected sweep pose for the
+measured and requested openings, and the minimum over full travel. The
+measurements are estimates against the controller's modeled floor plane. The
+range spanned by measurements and commands does not establish a physical
+tracking bound. The same collision guard still determines admission.
+
 ## Development
 
 ```sh

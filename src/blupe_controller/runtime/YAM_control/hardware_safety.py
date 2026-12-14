@@ -25,9 +25,11 @@ CollisionCheck = Callable[[JointVector], bool]
 class SafetyViolation(ValueError):
     """A trajectory failed a mandatory hardware-side safety check."""
 
-    def __init__(self, code: str, *, waypoint: int | None = None) -> None:
+    def __init__(self, code: str, *, waypoint: int | None = None,
+                 collision_sample_rad: JointVector | None = None) -> None:
         self.code = code
         self.waypoint = waypoint
+        self.collision_sample_rad = collision_sample_rad
         suffix = "" if waypoint is None else f" at waypoint {waypoint}"
         super().__init__(f"{code}{suffix}")
 
@@ -230,7 +232,7 @@ class BimanualHardwareGuard:
         except Exception as exc:
             raise SafetyViolation("collision_checker_failed", waypoint=waypoint) from exc
         if clear is not True:
-            raise SafetyViolation("predicted_collision", waypoint=waypoint)
+            raise SafetyViolation("predicted_collision", waypoint=waypoint, collision_sample_rad=joints)
 
 
 def _number(value: object, name: str) -> float:

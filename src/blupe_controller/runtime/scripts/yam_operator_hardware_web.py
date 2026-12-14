@@ -19,6 +19,7 @@ import numpy as np
 
 from scripts import yam_operator_sim_web as base
 from YAM_control.auto_queue import AutoQueue
+from YAM_control.jaw_clearance import jaw_collision_details, load_jaw_clearance
 from YAM_control.shared_feedback import FeedbackUnavailable
 from YAM_control.position_fetch import fetch_position, PositionFetchBusy, PositionFetchCancelled
 from YAM_control.isolated_adapter import IsolatedAdapter
@@ -96,6 +97,7 @@ class PhysicalOperator(base.OperatorSimulator):
         self._safety_config = HardwareSafetyConfig.load(SAFETY_CONFIG)
         self._safety_model = collision_enabled_model(base.MODEL_PATH)
         self._safety_data = mujoco.MjData(self._safety_model)
+        self._jaw_clearance = load_jaw_clearance(LOGGER)
         self._safety_guardrails = BimanualHardwareGuard(
             self._safety_config,
             forward_kinematics=self._forward_kinematics,
@@ -617,6 +619,7 @@ class PhysicalOperator(base.OperatorSimulator):
             with self.lock:
                 return self.mode == "API_ACTIVE" and self.api_lease_id == payload.get("lease_id")
 
+        collision_details = {}
         try:
             snapshot = fetch_position(self._physical.snapshot, still_authorized,
                 on_retry=lambda attempt: LOGGER.warning(
@@ -641,6 +644,7 @@ class PhysicalOperator(base.OperatorSimulator):
                     target_limit_tolerance_rad=HOME_WAYPOINT_LIMIT_TOLERANCE_RAD,
                 )
             except SafetyViolation as exc:
+                collision_details = jaw_collision_details(self, exc, snapshot, grippers, LOGGER)
                 raise TrajectorySchemaError(exc.code, waypoint=exc.waypoint) from exc
         except PositionFetchCancelled:
             with self.lock:
@@ -649,6 +653,8 @@ class PhysicalOperator(base.OperatorSimulator):
                     message="Authority revoked while fetching joint positions", details={})]
         except TrajectorySchemaError as exc:
             reason = exc.code
+            details = {"waypoint": exc.waypoint} if exc.waypoint is not None else {}
+            details.update(collision_details)
             with self.lock:
                 self.event = f"API trajectory rejected by Safety Guardrails: {reason}"
                 rejected = self._api_trajectory_result_locked(
@@ -657,7 +663,7 @@ class PhysicalOperator(base.OperatorSimulator):
                     step_id=getattr(exc, "step_id", None),
                     code=reason,
                     message="Trajectory rejected before motion by Safety Guardrails",
-                    details={"waypoint": exc.waypoint} if exc.waypoint is not None else {},
+                    details=details,
                 )
             return [rejected]
         except Exception as exc:
@@ -1485,6 +1491,7 @@ class PhysicalOperator(base.OperatorSimulator):
 
     def status(self):
         status = super().status()
+        status["jaw_collision_diagnostics"] = self._jaw_clearance is not None
         operator_mode = status["mode"]
         state = self._physical.state
         if state == AdapterState.FAULT and (self._physical.recovery_status or {}).get('state') == 'failed':
