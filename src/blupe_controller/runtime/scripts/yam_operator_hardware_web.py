@@ -20,6 +20,7 @@ import numpy as np
 from scripts import yam_operator_sim_web as base
 from YAM_control.auto_queue import AutoQueue
 from YAM_control.jaw_clearance import jaw_collision_details, load_jaw_clearance
+from YAM_control.jaw_tabletop_gate import prepare_jaw_packet
 from YAM_control.shared_feedback import FeedbackUnavailable
 from YAM_control.position_fetch import fetch_position, PositionFetchBusy, PositionFetchCancelled
 from YAM_control.isolated_adapter import IsolatedAdapter
@@ -637,14 +638,20 @@ class PhysicalOperator(base.OperatorSimulator):
             # Reject an unsafe later waypoint before accepting any of the packet.
             # Runtime validation remains in the adapter dispatch loop as well.
             try:
+                jaw_packet = prepare_jaw_packet(self, snapshot, grippers)
                 self._safety_guardrails.approve(
                     start,
                     tuple(point.joints_rad for point in trajectory.waypoints),
                     cadence_hz=trajectory.cadence_hz,
                     target_limit_tolerance_rad=HOME_WAYPOINT_LIMIT_TOLERANCE_RAD,
+                    swept_collision_check=jaw_packet.check if jaw_packet is not None else None,
                 )
+                if jaw_packet is not None:
+                    jaw_packet.require_dispatch_clearance()
             except SafetyViolation as exc:
                 collision_details = jaw_collision_details(self, exc, snapshot, grippers, LOGGER)
+                if getattr(exc, "jaw_opening_uncertain", False):
+                    collision_details["jaw_opening_uncertain"] = True
                 raise TrajectorySchemaError(exc.code, waypoint=exc.waypoint) from exc
         except PositionFetchCancelled:
             with self.lock:
@@ -1492,6 +1499,7 @@ class PhysicalOperator(base.OperatorSimulator):
     def status(self):
         status = super().status()
         status["jaw_collision_diagnostics"] = self._jaw_clearance is not None
+        status["jaw_tabletop_preflight"] = os.environ.get("YAM_JAW_TABLETOP_PREFLIGHT") == "1"
         operator_mode = status["mode"]
         state = self._physical.state
         if state == AdapterState.FAULT and (self._physical.recovery_status or {}).get('state') == 'failed':

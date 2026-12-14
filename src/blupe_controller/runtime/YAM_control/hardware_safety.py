@@ -20,6 +20,7 @@ JointVector = tuple[float, ...]
 TipPosition = tuple[float, float, float]
 ForwardKinematics = Callable[[JointVector], Mapping[str, Sequence[float]]]
 CollisionCheck = Callable[[JointVector], bool]
+SweptCollisionCheck = Callable[[JointVector, int], bool]
 
 
 class SafetyViolation(ValueError):
@@ -135,6 +136,7 @@ class BimanualHardwareGuard:
         *,
         cadence_hz: float,
         target_limit_tolerance_rad: float = 0.0,
+        swept_collision_check: SweptCollisionCheck | None = None,
     ) -> ApprovedTrajectory:
         """Validate all points and swept samples before returning any command."""
         cfg = self._config
@@ -153,7 +155,7 @@ class BimanualHardwareGuard:
             raise SafetyViolation("trajectory_too_long")
         if self._fk is None:
             raise SafetyViolation("forward_kinematics_unavailable")
-        if cfg.collision_required and self._collision is None:
+        if cfg.collision_required and self._collision is None and swept_collision_check is None:
             raise SafetyViolation("collision_checker_unavailable")
 
         for joint, (value, lower, upper) in enumerate(
@@ -181,7 +183,7 @@ class BimanualHardwareGuard:
                     for before, after in zip(previous, target)
                 )
                 self._validate_workspace(sample, waypoint_index)
-                self._validate_collision(sample, waypoint_index)
+                self._validate_collision(sample, waypoint_index, swept_collision_check)
                 swept_samples += 1
             previous = target
 
@@ -224,11 +226,13 @@ class BimanualHardwareGuard:
         )
         return lateral_ok and minimum_z <= z <= rest_z + limits.up_m
 
-    def _validate_collision(self, joints: JointVector, waypoint: int) -> None:
-        if self._collision is None:
+    def _validate_collision(self, joints: JointVector, waypoint: int,
+                            swept_collision_check: SweptCollisionCheck | None = None) -> None:
+        if self._collision is None and swept_collision_check is None:
             return
         try:
-            clear = self._collision(joints)
+            clear = (swept_collision_check(joints, waypoint) if swept_collision_check is not None
+                     else self._collision(joints))
         except Exception as exc:
             raise SafetyViolation("collision_checker_failed", waypoint=waypoint) from exc
         if clear is not True:

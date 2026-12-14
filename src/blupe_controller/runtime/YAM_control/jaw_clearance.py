@@ -11,6 +11,7 @@ import numpy as np
 
 _ARM_NAMES = ("left", "right")
 _JAW_NAMES = ("tip_left", "tip_right")
+_FULL_OPENING_RANGE = ((0.0, 1.0), (0.0, 1.0))
 
 
 def load_jaw_clearance(logger):
@@ -142,21 +143,55 @@ class StationJawClearance:
             joints = tuple(int(model.joint(f"{side}_joint{index}").qposadr[0]) for index in range(1, 7))
             bindings.append((wrist.id, joints))
         self._bindings = tuple(bindings)
+        self._finger_geoms = frozenset(
+            model.geom(f"{side}_ee_finger_{finger}").id
+            for side in _ARM_NAMES for finger in ("a", "b")
+        )
 
-    def compare(self, joints_rad, measured, command_prefix):
-        """Report the measured pose, command range and full-travel clearances."""
+    def pose(self, joints_rad, data):
         joints = np.asarray(joints_rad, dtype=float)
         if joints.shape != (12,) or not np.all(np.isfinite(joints)):
             raise ValueError("Expected twelve finite arm joint positions")
+        for arm, (_, addresses) in enumerate(self._bindings):
+            data.qpos[list(addresses)] = joints[arm * 6:(arm + 1) * 6]
+        data.qvel[:] = 0.0
+        mujoco.mj_forward(self._model, data)
+
+    def predicted_floor_distance(self, data, openings=_FULL_OPENING_RANGE):
+        """Smallest signed distance over supplied jaw intervals, in metres."""
+        ranges = np.asarray(openings, dtype=float)
+        if (ranges.shape != (2, 2) or not np.all(np.isfinite(ranges))
+                or np.any(ranges[:, 0] < 0) or np.any(ranges[:, 1] > 1)
+                or np.any(ranges[:, 0] > ranges[:, 1])):
+            raise ValueError("Expected a finite, ordered opening interval for each jaw pair")
+        minimum = math.inf
+        for arm, (wrist_id, _) in enumerate(self._bindings):
+            wrist = data.body(wrist_id)
+            vertical = wrist.xmat.reshape(3, 3)[2]
+            padding_z = self._padding_m * np.abs(vertical @ self._padding_rotation).sum()
+            for jaw in self._jaws:
+                slide_z = float(vertical @ jaw.full_travel_m)
+                most_downward_slide = min(slide_z * ranges[arm, 0], slide_z * ranges[arm, 1])
+                closed_z = float(np.min(jaw.closed_vertices_m @ vertical))
+                height = float(wrist.xpos[2] + closed_z + most_downward_slide - padding_z)
+                minimum = min(minimum, height - self._floor_z)
+        if not math.isfinite(minimum):
+            raise ValueError("Nonfinite jaw clearance")
+        return minimum
+
+    def is_legacy_finger_floor_contact(self, geom1, geom2):
+        return ((geom1 == self._floor_id and geom2 in self._finger_geoms)
+                or (geom2 == self._floor_id and geom1 in self._finger_geoms))
+
+    def compare(self, joints_rad, measured, command_prefix):
+        """Report the measured pose, command range and full-travel clearances."""
         positions = np.asarray([measured, *command_prefix], dtype=float)
         if (positions.ndim != 2 or positions.shape[1] != 2
                 or not np.all(np.isfinite(positions)) or np.any((positions < 0) | (positions > 1))):
             raise ValueError("Expected finite normalized gripper openings")
 
         data = mujoco.MjData(self._model)
-        for arm, (_, addresses) in enumerate(self._bindings):
-            data.qpos[list(addresses)] = joints[arm * 6:(arm + 1) * 6]
-        mujoco.mj_forward(self._model, data)
+        self.pose(joints_rad, data)
         result = {"mode": "diagnostic", "floor_z_m": self._floor_z,
                   "jaw_padding_m": self._padding_m, "arms": {}}
         for arm, side in enumerate(_ARM_NAMES):

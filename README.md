@@ -207,6 +207,12 @@ measurements are estimates against the controller's modeled floor plane. The
 range spanned by measurements and commands does not establish a physical
 tracking bound. The same collision guard still determines admission.
 
+`YAM_JAW_TABLETOP_PREFLIGHT=1` checks CAD jaw clearance along queued arm
+trajectories before dispatch. It preserves the station's other contact rules.
+If the proposed jaw path clears the plane but the conservative travel envelope
+does not, the packet is rejected with `details.jaw_opening_uncertain`. Use the
+station's existing modeled collision plane and qualified CAD and padding.
+
 ## Development
 
 ```sh
