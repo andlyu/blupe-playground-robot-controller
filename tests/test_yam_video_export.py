@@ -24,11 +24,12 @@ class TrainingExportVideoTests(unittest.TestCase):
     def fixture(self, root, stale=False, episode_id='ep_fixture'):
         from YAM_control.i2rt_bimanual_adapter import BimanualSnapshot, ArmSnapshot
         state = BimanualSnapshot(ArmSnapshot(tuple(range(6)), .3), ArmSnapshot(tuple(range(6,12)), .8))
-        r = EpisodeRecorder(root, episode_id, lambda: (state, {'joints': tuple(x+.1 for x in range(12)), 'grippers': (.4,.9), 'monotonic': time.monotonic()}), frames=Frames(stale))
-        r.start()
-        time.sleep(.35)
-        r.finish('session_timeout')
-        r.thread.join(3)
+        with patch('YAM_control.training_recorder.DiskBudget.check'):
+            r = EpisodeRecorder(root, episode_id, lambda: (state, {'joints': tuple(x+.1 for x in range(12)), 'grippers': (.4,.9), 'monotonic': time.monotonic()}), frames=Frames(stale))
+            r.start()
+            time.sleep(.35)
+            r.finish('session_timeout')
+            r.thread.join(3)
         self.assertEqual(r.meta['status'], 'finalized', r.meta)
         return r
 

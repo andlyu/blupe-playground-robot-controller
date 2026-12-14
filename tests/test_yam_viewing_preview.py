@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 from YAM_control.training_video import RENDER_VERSION, motion_frames, render_video
 from YAM_control.training_recorder import EpisodeRecorder
 
@@ -182,7 +183,8 @@ class ViewingPreviewTests(unittest.TestCase):
         image = io.BytesIO(); Image.new('RGB',(16,12)).save(image,format='JPEG')
         with tempfile.TemporaryDirectory() as directory:
             state = SimpleNamespace(left=SimpleNamespace(joints_rad=[0]*6,gripper=0), right=SimpleNamespace(joints_rad=[0]*6,gripper=0))
-            recorder = EpisodeRecorder(directory,'ep_test',None,frames=object())
+            with patch('YAM_control.training_recorder.DiskBudget.check'):
+                recorder = EpisodeRecorder(directory,'ep_test',None,frames=object())
             (recorder.path/'images').mkdir(parents=True)
             frames = {name: {'jpeg':image.getvalue(),'monotonic':100,'sequence':1} for name in ('top','left','right')}
             frames['observer'] = dict(frames['top'], monotonic=0)

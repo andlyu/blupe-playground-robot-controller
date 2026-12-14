@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from blupe_controller.cli import main, validate
+from blupe_controller.cli import doctor, main, validate
 
 
 class SetupTests(unittest.TestCase):
@@ -36,9 +36,31 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(ValueError): validate({**self.config(),'cameras':{'left':1,'top':1,'right':2}})
 
     def test_doctor_does_not_open_devices(self):
-        from blupe_controller.cli import doctor
         with patch('subprocess.Popen', side_effect=AssertionError('Process started')), contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(doctor(self.config()))
+
+    def test_doctor_checks_physical_serials_with_relay_aliases(self):
+        config = self.config()
+        config['settings'] = {
+            'camera_serials': {'left': 'A', 'top': 'B', 'right': 'C'},
+            'camera_identity_python': '/camera-venv/bin/python',
+        }
+        output = io.StringIO()
+        with patch('blupe_controller.cli.camera_serials_present', return_value={'A', 'C'}) as enumerate_cameras:
+            with contextlib.redirect_stdout(output):
+                self.assertFalse(doctor(config))
+        enumerate_cameras.assert_called_once_with('/camera-venv/bin/python')
+        self.assertIn('OK camera_left', output.getvalue())
+        self.assertIn('MISSING camera_top', output.getvalue())
+        self.assertIn('OK camera_right', output.getvalue())
+        self.assertEqual(config['cameras'], {'left': 1, 'top': 2, 'right': 3})
+
+    def test_doctor_rejects_duplicate_physical_serials(self):
+        config = self.config()
+        config['settings'] = {'camera_serials': {'left': 'A', 'top': 'A', 'right': 'C'}}
+        with patch('subprocess.Popen', side_effect=AssertionError('Process started')):
+            with self.assertRaisesRegex(ValueError, 'distinct physical camera serial'):
+                doctor(config)
 
 
 if __name__=='__main__': unittest.main()

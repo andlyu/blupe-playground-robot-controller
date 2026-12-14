@@ -80,6 +80,22 @@ def setup(args):
     print(f'Configuration saved: {args.config}. No motors or services started.')
 
 
+def camera_serials_present(python):
+    """Enumerate physical RealSense cameras with the relay's Python environment."""
+    if not isinstance(python, str) or not Path(python).is_absolute() or not Path(python).is_file():
+        raise ValueError('Use an absolute camera-owner Python path')
+    code = ('import json, pyrealsense2 as rs; '
+            'print(json.dumps([d.get_info(rs.camera_info.serial_number) '
+            'for d in rs.context().query_devices()]))')
+    try:
+        serials = json.loads(subprocess.check_output([python, '-c', code], timeout=8, text=True))
+    except subprocess.SubprocessError as error:
+        raise ValueError('Camera-owner Python could not enumerate RealSense devices') from error
+    if not isinstance(serials, list) or any(not isinstance(serial, str) for serial in serials):
+        raise ValueError('Invalid camera-owner serial enumeration')
+    return set(serials)
+
+
 def doctor(config):
     if config['hardware'] == 'makerarm':
         checks = {name: importlib.util.find_spec(module) is not None for name,module in [('maker_arm','maker_arm'),('opencv','cv2'),('websockets','websockets')]}
@@ -102,8 +118,20 @@ def doctor(config):
     token = Path(config['token_file'])
     checks['credential_file'] = token.is_file() and token.stat().st_mode & 0o077 == 0 and bool(token.read_text().strip())
     checks['can_interfaces'] = all((Path('/sys/class/net') / c).exists() for c in ('can0','can1'))
-    for role, device in config['cameras'].items():
-        checks['camera_' + role] = Path(f'/dev/video{device}').exists()
+    settings = config.get('settings', {})
+    serials = settings.get('camera_serials')
+    if serials is None:
+        for role, device in config['cameras'].items():
+            checks['camera_' + role] = Path(f'/dev/video{device}').exists()
+    else:
+        if (not isinstance(serials, dict) or set(serials) != set(config['cameras'])
+                or any(not isinstance(serial, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,64}', serial)
+                       for serial in serials.values())
+                or len(set(serials.values())) != len(serials)):
+            raise ValueError('Expected a distinct physical camera serial for each camera role')
+        present = camera_serials_present(settings.get('camera_identity_python'))
+        for role, serial in serials.items():
+            checks['camera_' + role] = serial in present
     for name, ok in checks.items():
         print(f'{"OK" if ok else "MISSING"} {name}')
     print('Read-only checks; motor behavior and driver compatibility are not certified by this check.')
